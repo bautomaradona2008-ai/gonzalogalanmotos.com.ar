@@ -1,0 +1,468 @@
+import { useEffect, useState } from 'react';
+import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import { ArrowLeft, Edit3, LogIn, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
+import { auth, googleProvider } from '../firebase';
+import { SEED_MOTORCYCLES } from '../data/seedMotorcycles';
+import {
+  createMotorcycle,
+  deleteMotorcycle,
+  quickUpdateMotorcycle,
+  subscribeAllMotorcycles,
+  updateMotorcycle,
+} from '../services/motorcycleService';
+import type {
+  Motorcycle,
+  MotorcycleFormValues,
+  MotorcycleStatus,
+} from '../types/motorcycle';
+import {
+  createEmptyFormValues,
+  DEALERSHIP_NAME,
+  formatEngineCc,
+  formatKilometers,
+  OWNER_EMAIL,
+  STATUS_LABELS,
+} from '../utils/motorcycles';
+import { MotorcycleForm } from './MotorcycleForm';
+import { SafeImage } from './SafeImage';
+
+interface AdminPanelProps {
+  user: User | null;
+  authReady: boolean;
+  isAdmin: boolean;
+  checkingAdmin: boolean;
+  onBackToStorefront: () => void;
+}
+
+export function AdminPanel({
+  user,
+  authReady,
+  isAdmin,
+  checkingAdmin,
+  onBackToStorefront,
+}: AdminPanelProps) {
+  const [inventory, setInventory] = useState<Motorcycle[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [formValues, setFormValues] = useState<MotorcycleFormValues>(createEmptyFormValues());
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
+
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) {
+      setInventory([]);
+      return;
+    }
+    setLoadingList(true);
+    setListError(null);
+    const unsubscribe = subscribeAllMotorcycles(
+      (items) => {
+        setInventory(items);
+        setLoadingList(false);
+      },
+      (msg) => {
+        setListError(msg);
+        setLoadingList(false);
+      },
+    );
+    return unsubscribe;
+  }, [authReady, user, isAdmin]);
+
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Cerraste la ventana de inicio de sesión antes de completar el ingreso.');
+      } else {
+        setAuthError('No pudimos iniciar sesión con Google. Verificá que las ventanas emergentes estén habilitadas.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setEditingId(null);
+    setFormValues(createEmptyFormValues());
+  };
+
+  const handleFormSubmit = async (values: MotorcycleFormValues) => {
+    if (!user) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    setFeedbackMessage(null);
+    try {
+      if (editingId) {
+        await updateMotorcycle(editingId, values);
+        setFeedbackMessage(`Actualizamos ${values.brand} ${values.model} en el catálogo.`);
+        setEditingId(null);
+      } else {
+        await createMotorcycle(values, user.uid);
+        setFeedbackMessage(`Publicamos ${values.brand} ${values.model} en el catálogo.`);
+      }
+      setFormValues(createEmptyFormValues());
+    } catch {
+      setSubmitError(
+        'No pudimos guardar la moto en la base de datos. Verificá tu conexión e intentá nuevamente.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleEditStart = (moto: Motorcycle) => {
+    setEditingId(moto.id);
+    setSubmitError(null);
+    setFeedbackMessage(null);
+    setFormValues({
+      brand: moto.brand,
+      model: moto.model,
+      year: String(moto.year),
+      km: String(moto.km),
+      engineCc: String(moto.engineCc),
+      category: moto.category,
+      condition: moto.condition,
+      transmission: moto.transmission,
+      fuel: moto.fuel,
+      color: moto.color,
+      description: moto.description,
+      photos: moto.photos,
+      status: moto.status,
+      featured: moto.featured,
+      published: moto.published,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleStatusChange = async (moto: Motorcycle, status: MotorcycleStatus) => {
+    setFeedbackMessage(null);
+    try {
+      await quickUpdateMotorcycle(moto.id, { status });
+      setFeedbackMessage(
+        `${moto.brand} ${moto.model} marcada como ${STATUS_LABELS[status].toLowerCase()}.`,
+      );
+    } catch {
+      setListError('No pudimos actualizar el estado de la unidad.');
+    }
+  };
+
+  const handleDelete = async (moto: Motorcycle) => {
+    setFeedbackMessage(null);
+    try {
+      await deleteMotorcycle(moto.id);
+      if (editingId === moto.id) {
+        setEditingId(null);
+        setFormValues(createEmptyFormValues());
+      }
+      setConfirmDeleteId(null);
+      setFeedbackMessage(`Eliminamos ${moto.brand} ${moto.model} del catálogo.`);
+    } catch {
+      setListError('No pudimos eliminar la unidad.');
+    }
+  };
+
+  const handleImportSamples = async () => {
+    if (!user) return;
+    setSeeding(true);
+    setListError(null);
+    setFeedbackMessage(null);
+    try {
+      for (const sample of SEED_MOTORCYCLES) {
+        await createMotorcycle(
+          {
+            brand: sample.brand,
+            model: sample.model,
+            year: String(sample.year),
+            km: String(sample.km),
+            engineCc: String(sample.engineCc),
+            category: sample.category,
+            condition: sample.condition,
+            transmission: sample.transmission,
+            fuel: sample.fuel,
+            color: sample.color,
+            description: sample.description,
+            photos: sample.photos,
+            status: sample.status,
+            featured: sample.featured,
+            published: true,
+          },
+          user.uid,
+        );
+      }
+      setFeedbackMessage('Importamos las 5 motos de muestra para que puedas editarlas o reemplazarlas.');
+    } catch {
+      setListError('No pudimos importar las unidades de muestra.');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  return (
+    <section className="min-h-[75vh] py-10 sm:py-14 bg-[#F8F8F6]">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+        {/* Top utility bar inside Admin */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-black/10 pb-5">
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={onBackToStorefront}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52555C] hover:text-[#141517] cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Volver al catálogo público</span>
+            </button>
+            <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#141517]">
+              Panel de gestión — {DEALERSHIP_NAME}
+            </h1>
+          </div>
+
+          {user && (
+            <div className="flex items-center gap-4 text-sm">
+              <span className="text-[#52555C] truncate max-w-[240px]">{user.email}</span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#141517] bg-white border border-black/15 hover:bg-black/5 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Auth states */}
+        {!authReady || checkingAdmin ? (
+          <div className="bg-white border border-black/10 rounded-lg p-10 text-center text-sm text-[#52555C]">
+            Verificando sesión...
+          </div>
+        ) : !user ? (
+          <div className="max-w-lg mx-auto bg-white border border-black/10 rounded-lg p-8 sm:p-10 space-y-6">
+            <div className="space-y-2">
+              <div className="w-11 h-11 rounded-md bg-[#F3F3EF] flex items-center justify-center text-[#141517]">
+                <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <h2 className="font-display text-3xl font-bold text-[#141517]">
+                Acceso para titulares de la agencia
+              </h2>
+              <p className="text-sm text-[#52555C] leading-relaxed">
+                Iniciá sesión con tu cuenta de Google autorizada para subir motos nuevas con fotos, editar características (año, kilómetros, cilindrada) o cambiar su estado en tiempo real.
+              </p>
+            </div>
+
+            {authError && (
+              <p role="alert" className="text-sm text-[#C8231C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-4 py-3">
+                {authError}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={handleGoogleSignIn}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 text-sm font-semibold text-white bg-[#141517] hover:bg-[#2A2C30] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" aria-hidden="true" />
+              <span>{signingIn ? 'Abriendo Google...' : 'Iniciar sesión con Google'}</span>
+            </button>
+          </div>
+        ) : !isAdmin ? (
+          <div className="max-w-lg mx-auto bg-white border border-black/10 rounded-lg p-8 space-y-4">
+            <h2 className="font-display text-2xl font-bold text-[#141517]">
+              Cuenta sin permisos de publicación
+            </h2>
+            <p className="text-sm text-[#52555C] leading-relaxed">
+              Ingresaste como <strong className="text-[#141517]">{user.email}</strong>, pero solo la cuenta titular autorizada ({OWNER_EMAIL}) puede subir o modificar unidades en el catálogo de {DEALERSHIP_NAME}.
+            </p>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="px-4 py-2.5 text-sm font-semibold text-white bg-[#141517] hover:bg-[#2A2C30] rounded-md cursor-pointer"
+              >
+                Cambiar de cuenta
+              </button>
+              <button
+                type="button"
+                onClick={onBackToStorefront}
+                className="px-4 py-2.5 text-sm font-medium text-[#141517] bg-[#F1F1EE] hover:bg-[#E4E4DE] rounded-md cursor-pointer"
+              >
+                Volver al catálogo
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* Authenticated Dealership Owner Workspace */
+          <div className="space-y-6">
+            {feedbackMessage && (
+              <div
+                role="status"
+                className="bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] text-sm font-medium rounded-md px-4 py-3"
+              >
+                {feedbackMessage}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              {/* Left: Upload / Edit Form */}
+              <div className="lg:col-span-7">
+                <MotorcycleForm
+                  values={formValues}
+                  editingId={editingId}
+                  submitting={submitting}
+                  submitError={submitError}
+                  onChange={setFormValues}
+                  onSubmit={handleFormSubmit}
+                  onCancelEdit={() => {
+                    setEditingId(null);
+                    setFormValues(createEmptyFormValues());
+                    setSubmitError(null);
+                  }}
+                />
+              </div>
+
+              {/* Right: Live Inventory Management */}
+              <div className="lg:col-span-5 bg-white border border-black/10 rounded-lg p-6 space-y-5">
+                <div className="flex items-center justify-between gap-3 border-b border-black/8 pb-4">
+                  <div>
+                    <h2 className="font-display text-2xl font-bold text-[#141517]">
+                      Unidades guardadas
+                    </h2>
+                    <p className="text-xs text-[#52555C] mt-0.5 font-mono-tabular">
+                      {inventory.length} {inventory.length === 1 ? 'unidad' : 'unidades'} en base de datos
+                    </p>
+                  </div>
+                </div>
+
+                {listError && (
+                  <p role="alert" className="text-xs font-medium text-[#C8231C]">
+                    {listError}
+                  </p>
+                )}
+
+                {loadingList ? (
+                  <p className="text-sm text-[#52555C] py-6 text-center">
+                    Cargando inventario...
+                  </p>
+                ) : inventory.length === 0 ? (
+                  <div className="py-6 space-y-4 text-center">
+                    <p className="text-sm text-[#52555C] leading-relaxed">
+                      Todavía no cargaste motos propias en tu base de datos. Mientras tanto, la web muestra unidades de muestra para que el salón se vea completo. Apenas publiques tu primera moto, tu catálogo real pasa a estar en vivo.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={seeding}
+                      onClick={handleImportSamples}
+                      className="px-4 py-2.5 text-xs font-semibold text-[#141517] bg-[#F1F1EE] hover:bg-[#E4E4DE] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                    >
+                      {seeding ? 'Importando...' : 'Cargar 5 motos de muestra para editar'}
+                    </button>
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-black/8">
+                    {inventory.map((moto) => {
+                      const title = `${moto.brand} ${moto.model}`;
+                      return (
+                        <li key={moto.id} className="py-4 first:pt-0 last:pb-0 space-y-3">
+                          <div className="flex items-start gap-3.5">
+                            <div className="w-20 aspect-[4/3] rounded bg-[#ECECE7] overflow-hidden shrink-0">
+                              <SafeImage
+                                src={moto.photos[0] || ''}
+                                alt={title}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-[#141517] truncate">
+                                {title}
+                              </p>
+                              <p className="text-xs font-mono-tabular text-[#52555C] mt-0.5">
+                                {moto.year} · {formatKilometers(moto.km, moto.condition)} ·{' '}
+                                {formatEngineCc(moto.engineCc)}
+                              </p>
+                              <p className="text-xs text-[#6B6F76] mt-0.5">
+                                {moto.published ? 'Visible en catálogo' : 'Oculta (borrador)'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <select
+                              aria-label={`Cambiar estado de ${title}`}
+                              value={moto.status}
+                              onChange={(e) =>
+                                handleStatusChange(moto, e.target.value as MotorcycleStatus)
+                              }
+                              className="h-8 px-2.5 text-xs font-medium bg-[#F8F8F6] border border-black/12 rounded text-[#141517] cursor-pointer"
+                            >
+                              <option value="disponible">Disponible</option>
+                              <option value="reservada">Reservada</option>
+                              <option value="vendida">Vendida</option>
+                            </select>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleEditStart(moto)}
+                                aria-label={`Editar ${title}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#141517] bg-[#F1F1EE] hover:bg-[#E4E4DE] rounded cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Editar</span>
+                              </button>
+
+                              {confirmDeleteId === moto.id ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(moto)}
+                                    className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#C8231C] hover:bg-[#A81B15] rounded cursor-pointer"
+                                  >
+                                    Confirmar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1.5 text-xs text-[#52555C] hover:text-[#141517] cursor-pointer"
+                                  >
+                                    No
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(moto.id)}
+                                  aria-label={`Eliminar ${title}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#C8231C] hover:bg-[#FEF2F2] rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Eliminar</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

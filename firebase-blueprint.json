@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "Motorcycle": {
+      "title": "Motorcycle",
+      "description": "A motorcycle listed in the GonzaloGalanMotos showroom catalog. Contains vehicle specs and photos, with no public prices and zero PII.",
+      "type": "object",
+      "properties": {
+        "brand": {
+          "type": "string",
+          "description": "Manufacturer brand name (e.g., Honda, Yamaha, BMW).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "model": {
+          "type": "string",
+          "description": "Specific motorcycle model name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "integer",
+          "description": "Manufacturing year (1950-2030)."
+        },
+        "km": {
+          "type": "integer",
+          "description": "Odometer reading in kilometers (0-999999)."
+        },
+        "engineCc": {
+          "type": "integer",
+          "description": "Engine displacement in cubic centimeters (49-3000)."
+        },
+        "category": {
+          "type": "string",
+          "description": "Motorcycle body style category.",
+          "enum": ["enduro", "naked", "touring", "deportiva", "scooter", "cub", "custom"]
+        },
+        "condition": {
+          "type": "string",
+          "description": "Whether the unit is brand new (0km) or pre-owned (usada).",
+          "enum": ["0km", "usada"]
+        },
+        "transmission": {
+          "type": "string",
+          "description": "Gearbox type (e.g., Manual 6 velocidades, Automática CVT).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "fuel": {
+          "type": "string",
+          "description": "Fuel or power system.",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "color": {
+          "type": "string",
+          "description": "Primary exterior color.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed dealership notes on maintenance, accessories, and condition.",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "photos": {
+          "type": "array",
+          "description": "Ordered list of 1 to 4 compressed data URLs or static asset paths."
+        },
+        "status": {
+          "type": "string",
+          "description": "Current showroom availability status.",
+          "enum": ["disponible", "reservada", "vendida"]
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether this unit is highlighted in the catalog."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Whether this unit is visible to public showroom visitors."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the dealership admin who created the document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "brand",
+        "model",
+        "year",
+        "km",
+        "engineCc",
+        "category",
+        "condition",
+        "transmission",
+        "fuel",
+        "color",
+        "description",
+        "photos",
+        "status",
+        "featured",
+        "published",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authorized dealership staff member record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role identifier."
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["role", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/motorcycles/{motorcycleId}": {
+      "schema": { "$ref": "#/entities/Motorcycle" },
+      "description": "Public showroom inventory of motorcycles managed exclusively by verified dealership admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Explicit RBAC registry of authorized dealership administrators."
+    }
+  }
+}

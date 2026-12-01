@@ -1,0 +1,149 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'bautomaradona2008@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapOwner() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidPhotoEntry(photo) {
+      return photo is string && photo.size() >= 5 && photo.size() <= 240000;
+    }
+
+    function isValidPhotosList(photos) {
+      return photos is list &&
+        photos.size() >= 1 &&
+        photos.size() <= 4 &&
+        isValidPhotoEntry(photos[0]) &&
+        (photos.size() < 2 || isValidPhotoEntry(photos[1])) &&
+        (photos.size() < 3 || isValidPhotoEntry(photos[2])) &&
+        (photos.size() < 4 || isValidPhotoEntry(photos[3]));
+    }
+
+    function isValidMotorcycle(data) {
+      return data.keys().hasAll([
+          'brand', 'model', 'year', 'km', 'engineCc', 'category', 'condition',
+          'transmission', 'fuel', 'color', 'description', 'photos',
+          'status', 'featured', 'published', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brand', 'model', 'year', 'km', 'engineCc', 'category', 'condition',
+          'transmission', 'fuel', 'color', 'description', 'photos',
+          'status', 'featured', 'published', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 60 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
+        data.year is int && data.year >= 1950 && data.year <= 2030 &&
+        data.km is int && data.km >= 0 && data.km <= 999999 &&
+        data.engineCc is int && data.engineCc >= 49 && data.engineCc <= 3000 &&
+        data.category in ['enduro', 'naked', 'touring', 'deportiva', 'scooter', 'cub', 'custom'] &&
+        data.condition in ['0km', 'usada'] &&
+        data.transmission is string && data.transmission.size() >= 1 && data.transmission.size() <= 40 &&
+        data.fuel is string && data.fuel.size() >= 1 && data.fuel.size() <= 30 &&
+        data.color is string && data.color.size() >= 1 && data.color.size() <= 40 &&
+        data.description is string && data.description.size() <= 1200 &&
+        isValidPhotosList(data.photos) &&
+        data.status in ['disponible', 'reservada', 'vendida'] &&
+        data.featured is bool &&
+        data.published is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['role', 'addedAt']) &&
+        data.keys().hasOnly(['role', 'addedAt']) &&
+        data.role == 'admin' &&
+        data.addedAt is timestamp;
+    }
+
+    // Public Motorcycle Catalog (Zero PII, Admin-only writes)
+    match /motorcycles/{motorcycleId} {
+      allow get: if isValidId(motorcycleId) && (
+        existing().published == true || isAdmin()
+      );
+
+      // Resource-side enforced list query without get()/exists()
+      allow list: if existing().published == true || isBootstrapOwner();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(motorcycleId) &&
+        isValidMotorcycle(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(motorcycleId) &&
+        isValidMotorcycle(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'brand', 'model', 'year', 'km', 'engineCc', 'category', 'condition',
+            'transmission', 'fuel', 'color', 'description', 'photos',
+            'status', 'featured', 'published', 'updatedAt'
+          ]) && isAdmin()) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'featured', 'published', 'updatedAt'
+          ]) && isAdmin())
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(motorcycleId) &&
+        isAdmin();
+    }
+
+    // Explicit Admin Roster (No self-assignment, strict RBAC)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        (request.auth.uid == adminUid || isBootstrapOwner());
+
+      allow list: if isBootstrapOwner();
+
+      allow create: if isBootstrapOwner() &&
+        isValidId(adminUid) &&
+        isValidAdminMember(incoming()) &&
+        incoming().addedAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isBootstrapOwner() && isValidId(adminUid);
+    }
+  }
+}

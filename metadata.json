@@ -1,0 +1,6 @@
+{
+  "name": "GonzaloGalanMotos",
+  "description": "Agencia de motos en Pergamino con más de 30 años de trayectoria. Catálogo actualizado con fotos, año, kilómetros y ficha técnica completa en Av. Yrigoyen 318.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
