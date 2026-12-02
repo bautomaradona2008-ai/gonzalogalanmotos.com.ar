@@ -3,7 +3,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  onSnapshot,
+  getDocs,
+  getDocsFromCache,
   query,
   serverTimestamp,
   setDoc,
@@ -21,6 +22,7 @@ import {
   OWNER_EMAIL,
   sanitizeMotorcyclePayload,
 } from '../utils/motorcycles';
+import { writeCachedCatalog } from '../utils/catalogCache';
 
 const COLLECTION_PATH = 'motorcycles';
 
@@ -59,46 +61,52 @@ function mapSnapshotDoc(snapshot: QueryDocumentSnapshot<DocumentData>): Motorcyc
   };
 }
 
-export function subscribePublishedMotorcycles(
-  onData: (motorcycles: Motorcycle[]) => void,
-  onError: (message: string) => void,
-) {
+export async function fetchPublishedMotorcycles(): Promise<Motorcycle[]> {
   const q = query(collection(db, COLLECTION_PATH), where('published', '==', true));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map(mapSnapshotDoc);
-      onData(items);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, COLLECTION_PATH);
-      } catch {
-        onError('No pudimos sincronizar el catálogo en tiempo real.');
+  try {
+    const snapshot = await getDocs(q);
+    const items = snapshot.docs.map(mapSnapshotDoc);
+    if (items.length > 0) {
+      writeCachedCatalog(items);
+    }
+    return items;
+  } catch (error) {
+    // Fallback to Firestore's IndexedDB persistent cache before failing
+    try {
+      const cachedSnap = await getDocsFromCache(q);
+      if (!cachedSnap.empty) {
+        const cachedItems = cachedSnap.docs.map(mapSnapshotDoc);
+        writeCachedCatalog(cachedItems);
+        return cachedItems;
       }
-    },
-  );
+    } catch {
+      // IndexedDB cache miss — proceed to structured error handler
+    }
+    handleFirestoreError(error, OperationType.LIST, COLLECTION_PATH);
+  }
 }
 
-export function subscribeAllMotorcycles(
-  onData: (motorcycles: Motorcycle[]) => void,
-  onError: (message: string) => void,
-) {
-  return onSnapshot(
-    collection(db, COLLECTION_PATH),
-    (snapshot) => {
-      const items = snapshot.docs.map(mapSnapshotDoc);
-      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onData(items);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, COLLECTION_PATH);
-      } catch {
-        onError('No pudimos cargar el inventario del panel.');
+export async function fetchAllMotorcycles(): Promise<Motorcycle[]> {
+  const colRef = collection(db, COLLECTION_PATH);
+  try {
+    const snapshot = await getDocs(colRef);
+    const items = snapshot.docs.map(mapSnapshotDoc);
+    items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    writeCachedCatalog(items);
+    return items;
+  } catch (error) {
+    try {
+      const cachedSnap = await getDocsFromCache(colRef);
+      if (!cachedSnap.empty) {
+        const cachedItems = cachedSnap.docs.map(mapSnapshotDoc);
+        cachedItems.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        return cachedItems;
       }
-    },
-  );
+    } catch {
+      // IndexedDB cache miss
+    }
+    handleFirestoreError(error, OperationType.LIST, COLLECTION_PATH);
+  }
 }
 
 export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
@@ -108,7 +116,6 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
   if (user.email?.toLowerCase() === OWNER_EMAIL.toLowerCase()) {
     return true;
   }
-  const path = `admins/${user.uid}`;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -121,10 +128,11 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
 export async function createMotorcycle(
   values: MotorcycleFormValues,
   uid: string,
-): Promise<string> {
+): Promise<Motorcycle> {
   const sanitized = sanitizeMotorcyclePayload(values);
   const docId = generateMotorcycleId(sanitized.brand, sanitized.model);
   const docPath = `${COLLECTION_PATH}/${docId}`;
+  const now = Date.now();
 
   try {
     await setDoc(doc(db, COLLECTION_PATH, docId), {
@@ -133,7 +141,13 @@ export async function createMotorcycle(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return docId;
+    return {
+      id: docId,
+      ...sanitized,
+      createdBy: uid,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, docPath);
   }
@@ -142,7 +156,7 @@ export async function createMotorcycle(
 export async function updateMotorcycle(
   id: string,
   values: MotorcycleFormValues,
-): Promise<void> {
+): Promise<Partial<Motorcycle>> {
   const sanitized = sanitizeMotorcyclePayload(values);
   const docPath = `${COLLECTION_PATH}/${id}`;
 
@@ -151,6 +165,10 @@ export async function updateMotorcycle(
       ...sanitized,
       updatedAt: serverTimestamp(),
     });
+    return {
+      ...sanitized,
+      updatedAtMs: Date.now(),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }

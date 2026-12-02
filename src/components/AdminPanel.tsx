@@ -1,13 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { signInWithPopup, signOut, type User } from 'firebase/auth';
-import { ArrowLeft, Edit3, LogIn, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
-import { auth, googleProvider } from '../firebase';
+import {
+  ArrowLeft,
+  Edit3,
+  LogIn,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { auth, FIREBASE_UPGRADE_URL, googleProvider } from '../firebase';
 import { SEED_MOTORCYCLES } from '../data/seedMotorcycles';
 import {
   createMotorcycle,
   deleteMotorcycle,
+  fetchAllMotorcycles,
   quickUpdateMotorcycle,
-  subscribeAllMotorcycles,
   updateMotorcycle,
 } from '../services/motorcycleService';
 import type {
@@ -20,9 +28,12 @@ import {
   DEALERSHIP_NAME,
   formatEngineCc,
   formatKilometers,
-  OWNER_EMAIL,
   STATUS_LABELS,
 } from '../utils/motorcycles';
+import {
+  isQuotaExceededError,
+  readCachedCatalog,
+} from '../utils/catalogCache';
 import { MotorcycleForm } from './MotorcycleForm';
 import { SafeImage } from './SafeImage';
 
@@ -31,6 +42,7 @@ interface AdminPanelProps {
   authReady: boolean;
   isAdmin: boolean;
   checkingAdmin: boolean;
+  onCatalogChanged: (allItems: Motorcycle[]) => void;
   onBackToStorefront: () => void;
 }
 
@@ -39,11 +51,15 @@ export function AdminPanel({
   authReady,
   isAdmin,
   checkingAdmin,
+  onCatalogChanged,
   onBackToStorefront,
 }: AdminPanelProps) {
-  const [inventory, setInventory] = useState<Motorcycle[]>([]);
+  const [inventory, setInventory] = useState<Motorcycle[]>(
+    () => readCachedCatalog()?.items ?? [],
+  );
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
+  const [quotaReached, setQuotaReached] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
@@ -55,25 +71,38 @@ export function AdminPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
 
-  useEffect(() => {
-    if (!authReady || !user || !isAdmin) {
-      setInventory([]);
-      return;
-    }
+  const loadInventory = useCallback(async () => {
     setLoadingList(true);
     setListError(null);
-    const unsubscribe = subscribeAllMotorcycles(
-      (items) => {
-        setInventory(items);
-        setLoadingList(false);
-      },
-      (msg) => {
-        setListError(msg);
-        setLoadingList(false);
-      },
-    );
-    return unsubscribe;
-  }, [authReady, user, isAdmin]);
+    setQuotaReached(false);
+    try {
+      const items = await fetchAllMotorcycles();
+      setInventory(items);
+      onCatalogChanged(items);
+    } catch (error) {
+      const cached = readCachedCatalog();
+      if (cached && cached.items.length > 0) {
+        setInventory(cached.items);
+      }
+      if (isQuotaExceededError(error)) {
+        setQuotaReached(true);
+        setListError(
+          'Se alcanzó el límite diario gratuito de lecturas de Firebase. Mostrando el último catálogo guardado en caché.',
+        );
+      } else {
+        setListError('No pudimos cargar el inventario del panel.');
+      }
+    } finally {
+      setLoadingList(false);
+    }
+  }, [onCatalogChanged]);
+
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) {
+      return;
+    }
+    void loadInventory();
+  }, [authReady, user, isAdmin, loadInventory]);
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -84,8 +113,14 @@ export function AdminPanel({
       const code = (error as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Cerraste la ventana de inicio de sesión antes de completar el ingreso.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          'Este dominio todavía no está autorizado en Firebase (Authentication → Dominios autorizados).',
+        );
       } else {
-        setAuthError('No pudimos iniciar sesión con Google. Verificá que las ventanas emergentes estén habilitadas.');
+        setAuthError(
+          'No pudimos iniciar sesión con Google. Abrí la página en Chrome o Safari y permití ventanas emergentes.',
+        );
       }
     } finally {
       setSigningIn(false);
@@ -105,18 +140,33 @@ export function AdminPanel({
     setFeedbackMessage(null);
     try {
       if (editingId) {
-        await updateMotorcycle(editingId, values);
+        const updatedFields = await updateMotorcycle(editingId, values);
+        const nextList = inventory.map((item) =>
+          item.id === editingId ? { ...item, ...updatedFields } : item,
+        );
+        setInventory(nextList);
+        onCatalogChanged(nextList);
         setFeedbackMessage(`Actualizamos ${values.brand} ${values.model} en el catálogo.`);
         setEditingId(null);
       } else {
-        await createMotorcycle(values, user.uid);
+        const created = await createMotorcycle(values, user.uid);
+        const nextList = [created, ...inventory];
+        setInventory(nextList);
+        onCatalogChanged(nextList);
         setFeedbackMessage(`Publicamos ${values.brand} ${values.model} en el catálogo.`);
       }
       setFormValues(createEmptyFormValues());
-    } catch {
-      setSubmitError(
-        'No pudimos guardar la moto en la base de datos. Verificá tu conexión e intentá nuevamente.',
-      );
+    } catch (error) {
+      if (isQuotaExceededError(error)) {
+        setQuotaReached(true);
+        setSubmitError(
+          'Se alcanzó la cuota diaria gratuita de Firebase. Podés esperar al reinicio de mañana o ampliar el plan desde tu consola.',
+        );
+      } else {
+        setSubmitError(
+          'No pudimos guardar la moto en la base de datos. Verificá tu conexión e intentá nuevamente.',
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -150,11 +200,20 @@ export function AdminPanel({
     setFeedbackMessage(null);
     try {
       await quickUpdateMotorcycle(moto.id, { status });
+      const nextList = inventory.map((item) =>
+        item.id === moto.id ? { ...item, status, updatedAtMs: Date.now() } : item,
+      );
+      setInventory(nextList);
+      onCatalogChanged(nextList);
       setFeedbackMessage(
         `${moto.brand} ${moto.model} marcada como ${STATUS_LABELS[status].toLowerCase()}.`,
       );
-    } catch {
-      setListError('No pudimos actualizar el estado de la unidad.');
+    } catch (error) {
+      setListError(
+        isQuotaExceededError(error)
+          ? 'Cuota diaria de Firebase alcanzada. No pudimos actualizar el estado.'
+          : 'No pudimos actualizar el estado de la unidad.',
+      );
     }
   };
 
@@ -162,14 +221,21 @@ export function AdminPanel({
     setFeedbackMessage(null);
     try {
       await deleteMotorcycle(moto.id);
+      const nextList = inventory.filter((item) => item.id !== moto.id);
+      setInventory(nextList);
+      onCatalogChanged(nextList);
       if (editingId === moto.id) {
         setEditingId(null);
         setFormValues(createEmptyFormValues());
       }
       setConfirmDeleteId(null);
       setFeedbackMessage(`Eliminamos ${moto.brand} ${moto.model} del catálogo.`);
-    } catch {
-      setListError('No pudimos eliminar la unidad.');
+    } catch (error) {
+      setListError(
+        isQuotaExceededError(error)
+          ? 'Cuota diaria de Firebase alcanzada. No pudimos eliminar la unidad.'
+          : 'No pudimos eliminar la unidad.',
+      );
     }
   };
 
@@ -179,8 +245,9 @@ export function AdminPanel({
     setListError(null);
     setFeedbackMessage(null);
     try {
+      const createdList: Motorcycle[] = [];
       for (const sample of SEED_MOTORCYCLES) {
-        await createMotorcycle(
+        const created = await createMotorcycle(
           {
             brand: sample.brand,
             model: sample.model,
@@ -200,10 +267,20 @@ export function AdminPanel({
           },
           user.uid,
         );
+        createdList.push(created);
       }
-      setFeedbackMessage('Importamos las 5 motos de muestra para que puedas editarlas o reemplazarlas.');
-    } catch {
-      setListError('No pudimos importar las unidades de muestra.');
+      const nextList = [...createdList, ...inventory];
+      setInventory(nextList);
+      onCatalogChanged(nextList);
+      setFeedbackMessage(
+        'Importamos las 5 motos de muestra para que puedas editarlas o reemplazarlas.',
+      );
+    } catch (error) {
+      setListError(
+        isQuotaExceededError(error)
+          ? 'Cuota diaria de Firebase alcanzada.'
+          : 'No pudimos importar las unidades de muestra.',
+      );
     } finally {
       setSeeding(false);
     }
@@ -263,7 +340,10 @@ export function AdminPanel({
             </div>
 
             {authError && (
-              <p role="alert" className="text-sm text-[#C8231C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-4 py-3">
+              <p
+                role="alert"
+                className="text-sm text-[#C8231C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-4 py-3"
+              >
                 {authError}
               </p>
             )}
@@ -284,7 +364,7 @@ export function AdminPanel({
               Cuenta sin permisos de publicación
             </h2>
             <p className="text-sm text-[#52555C] leading-relaxed">
-              Ingresaste como <strong className="text-[#141517]">{user.email}</strong>, pero solo la cuenta titular autorizada ({OWNER_EMAIL}) puede subir o modificar unidades en el catálogo de {DEALERSHIP_NAME}.
+              Ingresaste como <strong className="text-[#141517]">{user.email}</strong>, pero solo la cuenta titular autorizada puede subir o modificar unidades en el catálogo de {DEALERSHIP_NAME}.
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <button
@@ -344,15 +424,42 @@ export function AdminPanel({
                       {inventory.length} {inventory.length === 1 ? 'unidad' : 'unidades'} en base de datos
                     </p>
                   </div>
+
+                  <button
+                    type="button"
+                    disabled={loadingList}
+                    onClick={() => void loadInventory()}
+                    aria-label="Sincronizar inventario desde Firebase"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#141517] bg-[#F1F1EE] hover:bg-[#E4E4DE] disabled:opacity-50 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${loadingList ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>Actualizar</span>
+                  </button>
                 </div>
 
                 {listError && (
-                  <p role="alert" className="text-xs font-medium text-[#C8231C]">
-                    {listError}
-                  </p>
+                  <div
+                    role="alert"
+                    className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md p-3 space-y-1.5"
+                  >
+                    <p>{listError}</p>
+                    {quotaReached && (
+                      <a
+                        href={FIREBASE_UPGRADE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block underline font-semibold text-[#C8231C]"
+                      >
+                        Ver opciones de cuota en Firebase Console
+                      </a>
+                    )}
+                  </div>
                 )}
 
-                {loadingList ? (
+                {loadingList && inventory.length === 0 ? (
                   <p className="text-sm text-[#52555C] py-6 text-center">
                     Cargando inventario...
                   </p>

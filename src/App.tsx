@@ -1,13 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth } from './firebase';
 import { SEED_MOTORCYCLES } from './data/seedMotorcycles';
 import {
   checkUserIsAdmin,
-  subscribePublishedMotorcycles,
+  fetchPublishedMotorcycles,
 } from './services/motorcycleService';
 import type { Motorcycle, MotorcycleFilterState } from './types/motorcycle';
 import { filterAndSortMotorcycles } from './utils/motorcycles';
+import {
+  isCacheFresh,
+  readCachedCatalog,
+  writeCachedCatalog,
+} from './utils/catalogCache';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type ActiveView } from './components/Header';
 import { Hero } from './components/Hero';
@@ -18,9 +23,14 @@ import { MotorcycleDetailModal } from './components/MotorcycleDetailModal';
 import { AdminPanel } from './components/AdminPanel';
 
 function ShowroomApp() {
+  const initialCache = useMemo(() => readCachedCatalog(), []);
   const [activeView, setActiveView] = useState<ActiveView>('storefront');
-  const [firestoreMotorcycles, setFirestoreMotorcycles] = useState<Motorcycle[]>([]);
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [firestoreMotorcycles, setFirestoreMotorcycles] = useState<Motorcycle[]>(
+    () => initialCache?.items ?? [],
+  );
+  const [loadingCatalog, setLoadingCatalog] = useState(
+    () => !(initialCache && initialCache.items.length > 0),
+  );
   const [selectedMoto, setSelectedMoto] = useState<Motorcycle | null>(null);
 
   const [filters, setFilters] = useState<MotorcycleFilterState>({
@@ -53,18 +63,42 @@ function ShowroomApp() {
     return unsubscribe;
   }, []);
 
-  // Subscribe to published motorcycles from Firestore
+  // Cache-first load: reuse fresh local cache to save Firestore daily read quota,
+  // and keep showing cached real motorcycles if Firestore temporarily hits quota or is offline.
   useEffect(() => {
-    const unsubscribe = subscribePublishedMotorcycles(
-      (items) => {
-        setFirestoreMotorcycles(items);
+    const cached = readCachedCatalog();
+    if (cached && cached.items.length > 0 && isCacheFresh(cached.cachedAt)) {
+      setFirestoreMotorcycles(cached.items);
+      setLoadingCatalog(false);
+      return;
+    }
+
+    let cancelled = false;
+    fetchPublishedMotorcycles()
+      .then((items) => {
+        if (cancelled) return;
+        if (items.length > 0) {
+          setFirestoreMotorcycles(items);
+        } else if (!cached || cached.items.length === 0) {
+          setFirestoreMotorcycles([]);
+        }
         setLoadingCatalog(false);
-      },
-      () => {
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // Keep previously cached real motorcycles if available
         setLoadingCatalog(false);
-      },
-    );
-    return unsubscribe;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleCatalogChanged = useCallback((allItems: Motorcycle[]) => {
+    const published = allItems.filter((item) => item.published);
+    setFirestoreMotorcycles(published);
+    writeCachedCatalog(allItems);
   }, []);
 
   const isShowingSeedData = !loadingCatalog && firestoreMotorcycles.length === 0;
@@ -117,6 +151,7 @@ function ShowroomApp() {
             authReady={authReady}
             isAdmin={isAdmin}
             checkingAdmin={checkingAdmin}
+            onCatalogChanged={handleCatalogChanged}
             onBackToStorefront={() => handleNavigateView('storefront', 'catalogo')}
           />
         )}

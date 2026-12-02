@@ -1,7 +1,9 @@
 import { BLUEPRINT_LIMITS } from './motorcycles';
 
-const MAX_DIMENSION = 1120;
-const QUALITY_STEPS = [0.82, 0.72, 0.62, 0.5, 0.4];
+const MAX_DIMENSION = 900;
+const TARGET_MAX_CHARS = 78000; // ~55KB per photo to minimize Firestore read units
+const HARD_MAX_CHARS = BLUEPRINT_LIMITS.photoCharsMax - 8000;
+const QUALITY_STEPS = [0.78, 0.68, 0.58, 0.48, 0.38];
 
 function loadImageElement(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -17,6 +19,14 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
     };
     img.src = objectUrl;
   });
+}
+
+function encodeCanvas(canvas: HTMLCanvasElement, quality: number): string {
+  const webp = canvas.toDataURL('image/webp', quality);
+  if (webp.startsWith('data:image/webp')) {
+    return webp;
+  }
+  return canvas.toDataURL('image/jpeg', quality);
 }
 
 export async function compressImageFile(file: File): Promise<string> {
@@ -41,6 +51,7 @@ export async function compressImageFile(file: File): Promise<string> {
     throw new Error('Tu navegador no soporta procesamiento de imágenes.');
   }
 
+  let bestCandidate = '';
   let scale = 1;
   for (let attempt = 0; attempt < 3; attempt++) {
     canvas.width = Math.max(1, Math.round(targetWidth * scale));
@@ -50,12 +61,19 @@ export async function compressImageFile(file: File): Promise<string> {
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
     for (const quality of QUALITY_STEPS) {
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      if (dataUrl.length <= BLUEPRINT_LIMITS.photoCharsMax - 8000) {
+      const dataUrl = encodeCanvas(canvas, quality);
+      if (!bestCandidate || dataUrl.length < bestCandidate.length) {
+        bestCandidate = dataUrl;
+      }
+      if (dataUrl.length <= TARGET_MAX_CHARS) {
         return dataUrl;
       }
     }
     scale *= 0.78;
+  }
+
+  if (bestCandidate && bestCandidate.length <= HARD_MAX_CHARS) {
+    return bestCandidate;
   }
 
   throw new Error('La imagen es demasiado pesada. Probá con una foto más liviana.');
