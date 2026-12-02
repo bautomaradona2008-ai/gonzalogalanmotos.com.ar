@@ -1,6 +1,8 @@
 import { BLUEPRINT_LIMITS } from './motorcycles';
+import { getCloudinaryConfig, uploadToCloudinary } from './cloudinary';
 
 const MAX_DIMENSION = 900;
+const CLOUDINARY_MAX_DIMENSION = 1440;
 const TARGET_MAX_CHARS = 78000; // ~55KB per photo to minimize Firestore read units
 const HARD_MAX_CHARS = BLUEPRINT_LIMITS.photoCharsMax - 8000;
 const QUALITY_STEPS = [0.78, 0.68, 0.58, 0.48, 0.38];
@@ -27,6 +29,36 @@ function encodeCanvas(canvas: HTMLCanvasElement, quality: number): string {
     return webp;
   }
   return canvas.toDataURL('image/jpeg', quality);
+}
+
+async function resizeImageToBlob(file: File, maxDimension: number): Promise<Blob> {
+  const img = await loadImageElement(file);
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
+
+  if (width > maxDimension || height > maxDimension) {
+    const ratio = Math.min(maxDimension / width, maxDimension / height);
+    width = Math.max(1, Math.round(width * ratio));
+    height = Math.max(1, Math.round(height * ratio));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return file;
+
+  ctx.fillStyle = '#F2F2EE';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  return new Promise((resolve) => {
+    canvas.toBlob(
+      (blob) => resolve(blob ?? file),
+      'image/jpeg',
+      0.86,
+    );
+  });
 }
 
 export async function compressImageFile(file: File): Promise<string> {
@@ -77,4 +109,18 @@ export async function compressImageFile(file: File): Promise<string> {
   }
 
   throw new Error('La imagen es demasiado pesada. Probá con una foto más liviana.');
+}
+
+export async function processOrUploadPhoto(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error(`El archivo "${file.name}" no es una imagen válida.`);
+  }
+
+  const cloudinaryConfig = getCloudinaryConfig();
+  if (cloudinaryConfig) {
+    const resizedBlob = await resizeImageToBlob(file, CLOUDINARY_MAX_DIMENSION);
+    return uploadToCloudinary(resizedBlob, cloudinaryConfig);
+  }
+
+  return compressImageFile(file);
 }

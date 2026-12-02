@@ -13,7 +13,7 @@ import {
   validateMotorcycleForm,
   WHATSAPP_DISPLAY,
 } from '../utils/motorcycles';
-import { compressImageFile } from '../utils/imageCompression';
+import { processOrUploadPhoto } from '../utils/imageCompression';
 import { SafeImage } from './SafeImage';
 
 interface MotorcycleFormProps {
@@ -73,12 +73,12 @@ export function MotorcycleForm({
     const toProcess = files.slice(0, remainingSlots);
     setProcessingPhotos(true);
     try {
-      const compressed: string[] = [];
+      const uploaded: string[] = [];
       for (const file of toProcess) {
-        const dataUrl = await compressImageFile(file);
-        compressed.push(dataUrl);
+        const photoUrl = await processOrUploadPhoto(file);
+        uploaded.push(photoUrl);
       }
-      updateField('photos', [...values.photos, ...compressed]);
+      updateField('photos', [...values.photos, ...uploaded]);
       if (files.length > remainingSlots) {
         setPhotoError(
           `Se agregaron ${remainingSlots} fotos (límite de ${BLUEPRINT_LIMITS.photosMax} fotos por unidad).`,
