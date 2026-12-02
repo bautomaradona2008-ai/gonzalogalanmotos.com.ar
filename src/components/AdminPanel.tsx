@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   ArrowLeft,
+  CloudUpload,
   Edit3,
   LogIn,
   LogOut,
@@ -34,6 +35,13 @@ import {
   isQuotaExceededError,
   readCachedCatalog,
 } from '../utils/catalogCache';
+import {
+  countInlinePhotos,
+  getCloudinaryConfig,
+  getMotorcyclesNeedingMigration,
+  isCloudinaryUrl,
+  migrateMotorcyclePhotosToCloudinary,
+} from '../utils/cloudinary';
 import { MotorcycleForm } from './MotorcycleForm';
 import { SafeImage } from './SafeImage';
 
@@ -70,6 +78,10 @@ export function AdminPanel({
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [migrating, setMigrating] = useState<{ current: number; total: number } | null>(null);
+
+  const cloudinaryConfig = getCloudinaryConfig();
+  const motosToMigrate = getMotorcyclesNeedingMigration(inventory);
 
   const loadInventory = useCallback(async () => {
     setLoadingList(true);
@@ -286,6 +298,60 @@ export function AdminPanel({
     }
   };
 
+  const handleMigratePhotosToCloudinary = async () => {
+    if (!cloudinaryConfig || motosToMigrate.length === 0 || migrating) return;
+    setListError(null);
+    setFeedbackMessage(null);
+
+    let currentList = [...inventory];
+    let migratedMotos = 0;
+    let migratedPhotos = 0;
+    const total = motosToMigrate.length;
+
+    try {
+      for (let index = 0; index < motosToMigrate.length; index += 1) {
+        const moto = motosToMigrate[index];
+        setMigrating({ current: index + 1, total });
+
+        const result = await migrateMotorcyclePhotosToCloudinary(moto.photos, cloudinaryConfig);
+        if (result.migratedCount > 0) {
+          await quickUpdateMotorcycle(moto.id, { photos: result.photos });
+          currentList = currentList.map((item) =>
+            item.id === moto.id
+              ? { ...item, photos: result.photos, updatedAtMs: Date.now() }
+              : item,
+          );
+          setInventory(currentList);
+          onCatalogChanged(currentList);
+          if (editingId === moto.id) {
+            setFormValues((prev) => ({ ...prev, photos: result.photos }));
+          }
+          migratedMotos += 1;
+          migratedPhotos += result.migratedCount;
+        }
+      }
+
+      setFeedbackMessage(
+        `Listo: pasamos ${migratedPhotos} ${migratedPhotos === 1 ? 'foto' : 'fotos'} de ${migratedMotos} ${migratedMotos === 1 ? 'moto' : 'motos'} a Cloudinary.`,
+      );
+    } catch (error) {
+      if (isQuotaExceededError(error)) {
+        setQuotaReached(true);
+        setListError(
+          'Se alcanzó el límite diario de Firebase durante la migración. Las motos ya migradas quedaron guardadas.',
+        );
+      } else {
+        setListError(
+          error instanceof Error
+            ? error.message
+            : 'No pudimos completar la migración de fotos a Cloudinary.',
+        );
+      }
+    } finally {
+      setMigrating(null);
+    }
+  };
+
   return (
     <section className="min-h-[75vh] py-10 sm:py-14 bg-[#F8F8F6]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -440,6 +506,31 @@ export function AdminPanel({
                   </button>
                 </div>
 
+                {cloudinaryConfig && motosToMigrate.length > 0 && (
+                  <div className="bg-[#F8F8F6] border border-black/12 rounded-md p-3.5 space-y-2.5">
+                    <p className="text-xs text-[#141517] leading-relaxed">
+                      <strong>
+                        {motosToMigrate.length}{' '}
+                        {motosToMigrate.length === 1 ? 'moto tiene' : 'motos tienen'}
+                      </strong>{' '}
+                      fotos guardadas en Firebase. Pasalas a Cloudinary en un clic para ahorrar lecturas sin borrar ni volver a cargar nada.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={Boolean(migrating) || loadingList}
+                      onClick={() => void handleMigratePhotosToCloudinary()}
+                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#141517] hover:bg-[#2A2C30] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                    >
+                      <CloudUpload className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {migrating
+                          ? `Migrando moto ${migrating.current} de ${migrating.total}...`
+                          : 'Migrar fotos a Cloudinary'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 {listError && (
                   <div
                     role="alert"
@@ -501,6 +592,11 @@ export function AdminPanel({
                               </p>
                               <p className="text-xs text-[#6B6F76] mt-0.5">
                                 {moto.published ? 'Visible en catálogo' : 'Oculta (borrador)'}
+                                {countInlinePhotos(moto.photos) > 0
+                                  ? ' · Fotos en Firebase'
+                                  : moto.photos.length > 0 && moto.photos.every(isCloudinaryUrl)
+                                    ? ' · Fotos en Cloudinary'
+                                    : ''}
                               </p>
                             </div>
                           </div>

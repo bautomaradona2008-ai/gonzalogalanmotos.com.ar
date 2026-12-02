@@ -176,7 +176,12 @@ export async function updateMotorcycle(
 
 export async function quickUpdateMotorcycle(
   id: string,
-  patch: Partial<{ status: MotorcycleStatus; featured: boolean; published: boolean }>,
+  patch: Partial<{
+    status: MotorcycleStatus;
+    featured: boolean;
+    published: boolean;
+    photos: string[];
+  }>,
 ): Promise<void> {
   const docPath = `${COLLECTION_PATH}/${id}`;
   try {

@@ -79,3 +79,71 @@ export async function uploadToCloudinary(
 
   return buildOptimizedCloudinaryUrl(data.secure_url);
 }
+
+export function isCloudinaryUrl(url: string): boolean {
+  return url.trim().startsWith('https://res.cloudinary.com/');
+}
+
+export function isInlineDataImage(url: string): boolean {
+  return url.trim().startsWith('data:image/');
+}
+
+export function countInlinePhotos(photos: readonly string[]): number {
+  return photos.filter((photo) => isInlineDataImage(photo)).length;
+}
+
+export function getMotorcyclesNeedingMigration<T extends { photos: readonly string[] }>(
+  items: readonly T[],
+): T[] {
+  return items.filter((item) => countInlinePhotos(item.photos) > 0);
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIndex = dataUrl.indexOf(',');
+  if (commaIndex === -1 || !dataUrl.startsWith('data:')) {
+    throw new Error('La imagen guardada no tiene un formato válido para migrar.');
+  }
+  const header = dataUrl.slice(5, commaIndex);
+  const payload = dataUrl.slice(commaIndex + 1);
+  const mimeType = header.split(';')[0] || 'image/jpeg';
+  const isBase64 = header.includes(';base64');
+
+  if (!isBase64) {
+    return new Blob([decodeURIComponent(payload)], { type: mimeType });
+  }
+
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+export interface PhotoMigrationResult {
+  photos: string[];
+  migratedCount: number;
+}
+
+export async function migrateMotorcyclePhotosToCloudinary(
+  photos: readonly string[],
+  config: CloudinaryConfig,
+  uploader: (file: Blob, cfg: CloudinaryConfig) => Promise<string> = uploadToCloudinary,
+): Promise<PhotoMigrationResult> {
+  const nextPhotos: string[] = [];
+  let migratedCount = 0;
+
+  for (const photo of photos) {
+    if (isInlineDataImage(photo)) {
+      const blob = dataUrlToBlob(photo);
+      const uploadedUrl = await uploader(blob, config);
+      nextPhotos.push(uploadedUrl);
+      migratedCount += 1;
+    } else {
+      nextPhotos.push(photo);
+    }
+  }
+
+  return { photos: nextPhotos, migratedCount };
+}
+

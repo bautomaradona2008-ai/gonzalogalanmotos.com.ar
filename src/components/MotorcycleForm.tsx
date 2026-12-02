@@ -14,6 +14,7 @@ import {
   WHATSAPP_DISPLAY,
 } from '../utils/motorcycles';
 import { processOrUploadPhoto } from '../utils/imageCompression';
+import { getCloudinaryConfig, isCloudinaryUrl } from '../utils/cloudinary';
 import { SafeImage } from './SafeImage';
 
 interface MotorcycleFormProps {
@@ -39,6 +40,9 @@ export function MotorcycleForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [processingPhotos, setProcessingPhotos] = useState(false);
+  const hasCloudinary = Boolean(getCloudinaryConfig());
+  const allPhotosInCloudinary =
+    values.photos.length > 0 && values.photos.every((photo) => isCloudinaryUrl(photo));
 
   const updateField = <K extends keyof MotorcycleFormValues>(
     field: K,
@@ -175,7 +179,7 @@ export function MotorcycleForm({
             <>
               <Upload className="w-5 h-5 text-[#C8231C] animate-bounce" aria-hidden="true" />
               <span className="text-sm font-medium text-[#141517]">
-                Optimizando fotos...
+                {hasCloudinary ? 'Subiendo fotos a Cloudinary...' : 'Optimizando fotos...'}
               </span>
             </>
           ) : (
@@ -190,6 +194,14 @@ export function MotorcycleForm({
             </>
           )}
         </button>
+
+        {allPhotosInCloudinary && (
+          <p className="text-xs font-medium text-[#065F46]">
+            {values.photos.length === 1
+              ? 'Foto guardada en Cloudinary.'
+              : 'Fotos guardadas en Cloudinary.'}
+          </p>
+        )}
 
         {photoError && (
           <p role="alert" className="text-xs font-medium text-[#C8231C]">
